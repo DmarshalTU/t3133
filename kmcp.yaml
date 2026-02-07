@@ -1,0 +1,10 @@
+name: t3133
+framework: actix-web-rust
+version: 0.1.0
+description: t3133 - Event tempo measurement system via MCP (T = P/t)
+
+tools:
+  chronograph:
+    default_window_secs: 60
+    default_interval_secs: 600
+    default_period_secs: 3600

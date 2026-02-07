@@ -1,0 +1,10 @@
+target/
+.git/
+.gitignore
+.idea/
+*.md
+!README.md
+# .cargo/ - needed for build, so don't ignore
+# Cargo.lock - needed for reproducible builds
+*.log
+

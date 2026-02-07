@@ -1,0 +1,25 @@
+# Rust
+/target
+# Note: Cargo.lock should be committed for applications
+
+# IDE
+.idea
+.vscode
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+demo-*
+
+# Build artifacts
+*.o
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Logs
+*.log

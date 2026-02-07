@@ -1,0 +1,16 @@
+apiVersion: v2
+name: t3133
+description: A Helm chart for t3133 — Event tempo measurement system via MCP
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - t3133
+  - tachymeter
+  - mcp
+  - model-context-protocol
+  - rust
+  - actix-web
+maintainers:
+  - name: Denis Tu
+    email: dmarshaltu@gmail.com
