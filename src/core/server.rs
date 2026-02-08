@@ -171,7 +171,7 @@ async fn health() -> Result<HttpResponse> {
 /// * `req` - JSON-RPC request from the client
 async fn mcp_handler_optimized(
     state: web::Data<AppState>,
-    registry: web::Data<Arc<ToolRegistry>>,
+    registry: web::Data<ToolRegistry>,
     counter: web::Data<std::sync::atomic::AtomicU64>,
     req: web::Json<MCPRequest>,
 ) -> Result<HttpResponse> {
@@ -180,24 +180,21 @@ async fn mcp_handler_optimized(
     // not synchronization with other operations.
     counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     
-    // Route request to appropriate method handler based on method name
+    // Route request to appropriate method handler
     let response = match req.method.as_str() {
-        "initialize" => handle_initialize(state, req.id.clone()),
-        "tools/list" => handle_tools_list(registry, req.id.clone()),
-        "tools/call" => handle_tools_call(registry, req.id.clone(), req.params.clone()).await,
-        _ => {
-            // Method not found - return JSON-RPC error
-            MCPResponse {
-                jsonrpc: "2.0".to_string(),
-                id: req.id.clone(),
-                result: None,
-                error: Some(MCPError {
-                    code: -32601, // Method not found
-                    message: format!("Method not found: {}", req.method),
-                    data: None,
-                }),
-            }
-        }
+        "initialize" => handle_initialize(&state.server_name, &state.server_version, req.id.clone()),
+        "tools/list" => handle_tools_list(&registry, req.id.clone()),
+        "tools/call" => handle_tools_call(&registry, req.id.clone(), req.params.clone()),
+        _ => MCPResponse {
+            jsonrpc: "2.0".to_string(),
+            id: req.id.clone(),
+            result: None,
+            error: Some(MCPError {
+                code: -32601,
+                message: format!("Method not found: {}", req.method),
+                data: None,
+            }),
+        },
     };
     
     Ok(HttpResponse::Ok().json(response))
@@ -234,7 +231,7 @@ async fn metrics_handler(
 async fn mcp_sse_handler(
     req: HttpRequest,
     state: web::Data<AppState>,
-    registry: web::Data<Arc<ToolRegistry>>,
+    registry: web::Data<ToolRegistry>,
     counter: web::Data<std::sync::atomic::AtomicU64>,
     body: web::Payload,
 ) -> Result<HttpResponse> {
@@ -307,21 +304,19 @@ async fn mcp_sse_handler(
         
         // Process the MCP request
         let response = match mcp_request.method.as_str() {
-            "initialize" => handle_initialize(state, mcp_request.id.clone()),
-            "tools/list" => handle_tools_list(registry, mcp_request.id.clone()),
-            "tools/call" => handle_tools_call(registry, mcp_request.id.clone(), mcp_request.params.clone()).await,
-            _ => {
-                MCPResponse {
-                    jsonrpc: "2.0".to_string(),
-                    id: mcp_request.id.clone(),
-                    result: None,
-                    error: Some(MCPError {
-                        code: -32601,
-                        message: format!("Method not found: {}", mcp_request.method),
-                        data: None,
-                    }),
-                }
-            }
+            "initialize" => handle_initialize(&state.server_name, &state.server_version, mcp_request.id.clone()),
+            "tools/list" => handle_tools_list(&registry, mcp_request.id.clone()),
+            "tools/call" => handle_tools_call(&registry, mcp_request.id.clone(), mcp_request.params.clone()),
+            _ => MCPResponse {
+                jsonrpc: "2.0".to_string(),
+                id: mcp_request.id.clone(),
+                result: None,
+                error: Some(MCPError {
+                    code: -32601,
+                    message: format!("Method not found: {}", mcp_request.method),
+                    data: None,
+                }),
+            },
         };
         
         // Format response as SSE event
@@ -369,7 +364,7 @@ async fn mcp_sse_handler(
 /// # Arguments
 /// * `registry` - Tool registry containing all registered tools
 async fn sse_tools_discovery(
-    registry: web::Data<Arc<ToolRegistry>>,
+    registry: web::Data<ToolRegistry>,
 ) -> Result<HttpResponse> {
     use actix_web::http::header;
     
@@ -408,16 +403,12 @@ async fn sse_tools_discovery(
         .body(sse_data))
 }
 
-/// Handle MCP initialize method.
-///
-/// The initialize method is the first method called by MCP clients to establish
-/// a connection. It returns the protocol version, server capabilities, and
-/// server information.
-///
-/// # Arguments
-/// * `state` - Application state containing server name and version
-/// * `id` - Request ID from the client
-fn handle_initialize(state: web::Data<AppState>, id: Option<serde_json::Value>) -> MCPResponse {
+// ──────────────────────────────────────────────
+// Shared MCP protocol handlers (used by both HTTP and STDIO)
+// ──────────────────────────────────────────────
+
+/// Handle MCP initialize — returns protocol version, capabilities, and server info.
+fn handle_initialize(name: &str, version: &str, id: Option<serde_json::Value>) -> MCPResponse {
     MCPResponse {
         jsonrpc: "2.0".to_string(),
         id,
@@ -427,26 +418,16 @@ fn handle_initialize(state: web::Data<AppState>, id: Option<serde_json::Value>) 
                 "tools": {}
             },
             "serverInfo": {
-                "name": state.server_name,
-                "version": state.server_version
+                "name": name,
+                "version": version
             }
         })),
         error: None,
     }
 }
 
-/// Handle MCP tools/list method.
-///
-/// Returns a list of all available tools with their names, descriptions,
-/// and input schemas. This allows clients to discover what tools are available
-/// before calling them.
-///
-/// # Arguments
-/// * `registry` - Tool registry containing all registered tools
-/// * `id` - Request ID from the client
-fn handle_tools_list(registry: web::Data<Arc<ToolRegistry>>, id: Option<serde_json::Value>) -> MCPResponse {
-    // Serialize tools with proper MCP protocol field names
-    // inputSchema must be in camelCase per MCP specification
+/// Handle MCP tools/list — returns all registered tools with schemas.
+fn handle_tools_list(registry: &ToolRegistry, id: Option<serde_json::Value>) -> MCPResponse {
     let tools_json: Vec<serde_json::Value> = registry.tools.iter()
         .map(|tool| serde_json::json!({
             "name": tool.name,
@@ -465,33 +446,21 @@ fn handle_tools_list(registry: web::Data<Arc<ToolRegistry>>, id: Option<serde_js
     }
 }
 
-/// Handle MCP tools/call method.
-///
-/// Executes a tool with the provided arguments. The tool name and arguments
-/// are extracted from the params, the tool handler is looked up in the
-/// registry, and the handler is executed. Results or errors are formatted
-/// according to MCP protocol specifications.
-///
-/// # Arguments
-/// * `registry` - Tool registry for looking up tool handlers
-/// * `id` - Request ID from the client
-/// * `params` - Method parameters containing tool name and arguments
-async fn handle_tools_call(
-    registry: web::Data<Arc<ToolRegistry>>,
+/// Handle MCP tools/call — execute a tool by name with given arguments.
+fn handle_tools_call(
+    registry: &ToolRegistry,
     id: Option<serde_json::Value>,
     params: Option<serde_json::Value>,
 ) -> MCPResponse {
-    // Extract tool call parameters from the request
-    let tool_params: serde_json::Value = match params {
+    let tool_params = match params {
         Some(p) => p,
         None => {
-            // Missing params - return invalid params error
             return MCPResponse {
                 jsonrpc: "2.0".to_string(),
                 id,
                 result: None,
                 error: Some(MCPError {
-                    code: -32602, // Invalid params
+                    code: -32602,
                     message: "Invalid params".to_string(),
                     data: None,
                 }),
@@ -499,63 +468,48 @@ async fn handle_tools_call(
         }
     };
     
-    // Extract tool name from parameters
     let tool_name = tool_params.get("name")
         .and_then(|v| v.as_str())
         .unwrap_or("");
     
-    // Extract tool arguments, defaulting to empty object if not provided
     let arguments = tool_params.get("arguments")
         .cloned()
         .unwrap_or(serde_json::json!({}));
     
-    // Look up tool handler in registry
     if let Some(handler) = registry.handlers.get(tool_name) {
-        // Execute tool handler with provided arguments
         match handler(arguments) {
-            Ok(result) => {
-                // Tool executed successfully - format as MCP content response
-                MCPResponse {
-                    jsonrpc: "2.0".to_string(),
-                    id,
-                    result: Some(serde_json::json!({
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": serde_json::to_string(&result).unwrap_or_default()
-                            }
-                        ],
-                        "isError": false
-                    })),
-                    error: None,
-                }
-            }
-            Err(e) => {
-                // Tool execution failed - format as MCP error response
-                MCPResponse {
-                    jsonrpc: "2.0".to_string(),
-                    id,
-                    result: Some(serde_json::json!({
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": format!("Error: {}", e)
-                            }
-                        ],
-                        "isError": true
-                    })),
-                    error: None,
-                }
-            }
+            Ok(result) => MCPResponse {
+                jsonrpc: "2.0".to_string(),
+                id,
+                result: Some(serde_json::json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string(&result).unwrap_or_default()
+                    }],
+                    "isError": false
+                })),
+                error: None,
+            },
+            Err(e) => MCPResponse {
+                jsonrpc: "2.0".to_string(),
+                id,
+                result: Some(serde_json::json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!("Error: {}", e)
+                    }],
+                    "isError": true
+                })),
+                error: None,
+            },
         }
     } else {
-        // Tool not found in registry
         MCPResponse {
             jsonrpc: "2.0".to_string(),
             id,
             result: None,
             error: Some(MCPError {
-                code: -32601, // Method not found
+                code: -32601,
                 message: format!("Unknown tool: {}", tool_name),
                 data: None,
             }),
@@ -575,7 +529,7 @@ async fn dashboard_ui() -> Result<HttpResponse> {
 /// Returns all services, their status, latest reading, and recent
 /// rate history for sparkline charts. Polled every 5 seconds by the UI.
 async fn dashboard_api(
-    engine: web::Data<Arc<RwLock<TachymeterEngine>>>,
+    engine: web::Data<RwLock<TachymeterEngine>>,
 ) -> Result<HttpResponse> {
     let eng = engine
         .read()
@@ -598,7 +552,7 @@ async fn dashboard_api(
 /// Returns 200 OK immediately. Fire and forget.
 async fn lightweight_ping(
     path: web::Path<String>,
-    engine: web::Data<Arc<RwLock<TachymeterEngine>>>,
+    engine: web::Data<RwLock<TachymeterEngine>>,
 ) -> Result<HttpResponse> {
     let service = path.into_inner();
     if let Ok(mut eng) = engine.write() {
@@ -610,7 +564,7 @@ async fn lightweight_ping(
 /// Lightweight HTTP ping with channel.
 async fn lightweight_ping_channel(
     path: web::Path<(String, String)>,
-    engine: web::Data<Arc<RwLock<TachymeterEngine>>>,
+    engine: web::Data<RwLock<TachymeterEngine>>,
 ) -> Result<HttpResponse> {
     let (service, channel) = path.into_inner();
     let key = format!("{}:{}", service, channel);
@@ -682,11 +636,13 @@ pub async fn run_server_http(
         server_version: version.clone(),
     });
     
-    // Wrap engine in web::Data for sharing with HTTP handlers
-    let engine_data = web::Data::new(engine.clone());
+    // Wrap engine in web::Data for sharing with HTTP handlers.
+    // Use Data::from to avoid double-Arc (Data internally wraps in Arc).
+    let engine_data = web::Data::from(engine.clone());
     
-    // Initialize tool registry with engine access
-    let tool_registry = web::Data::new(initialize_tools(engine));
+    // Initialize tool registry with engine access.
+    // initialize_tools returns Arc<ToolRegistry>, Data::from avoids double-wrapping.
+    let tool_registry = web::Data::from(initialize_tools(engine));
     
     // Create atomic request counter for metrics endpoint
     // Using AtomicU64 for lock-free counting across worker threads
@@ -802,7 +758,8 @@ pub async fn run_server_stdio(
     eprintln!("  MCP Protocol: JSON-RPC 2.0");
     
     // Initialize tool registry with engine access
-    let tool_registry = Arc::new(initialize_tools(engine));
+    // initialize_tools already returns Arc<ToolRegistry>, no need to wrap again
+    let tool_registry = initialize_tools(engine);
     let app_state = AppState {
         server_name: name,
         server_version: version,
@@ -838,26 +795,21 @@ pub async fn run_server_stdio(
                     continue;
                 }
                 
-                // Process request and generate response based on method
+                // Process request using shared handlers
                 let response = match req.method.as_str() {
-                    "initialize" => handle_initialize_stdio(&app_state, req.id.clone()),
-                    "tools/list" => handle_tools_list_stdio(&tool_registry, req.id.clone()),
-                    "tools/call" => {
-                        handle_tools_call_stdio(&tool_registry, req.id.clone(), req.params.clone())
-                    }
-                    _ => {
-                        // Unknown method - return method not found error
-                        MCPResponse {
-                            jsonrpc: "2.0".to_string(),
-                            id: req.id.clone(),
-                            result: None,
-                            error: Some(MCPError {
-                                code: -32601, // Method not found
-                                message: format!("Method not found: {}", req.method),
-                                data: None,
-                            }),
-                        }
-                    }
+                    "initialize" => handle_initialize(&app_state.server_name, &app_state.server_version, req.id.clone()),
+                    "tools/list" => handle_tools_list(&tool_registry, req.id.clone()),
+                    "tools/call" => handle_tools_call(&tool_registry, req.id.clone(), req.params.clone()),
+                    _ => MCPResponse {
+                        jsonrpc: "2.0".to_string(),
+                        id: req.id.clone(),
+                        result: None,
+                        error: Some(MCPError {
+                            code: -32601,
+                            message: format!("Method not found: {}", req.method),
+                            data: None,
+                        }),
+                    },
                 };
                 
                 // Serialize response to JSON string
@@ -917,155 +869,3 @@ pub async fn run_server_stdio(
     Ok(())
 }
 
-/// Handle MCP initialize method in STDIO mode.
-///
-/// Same functionality as HTTP mode but takes a reference to AppState instead
-/// of web::Data wrapper.
-///
-/// # Arguments
-/// * `state` - Application state containing server name and version
-/// * `id` - Request ID from the client
-fn handle_initialize_stdio(state: &AppState, id: Option<serde_json::Value>) -> MCPResponse {
-    MCPResponse {
-        jsonrpc: "2.0".to_string(),
-        id,
-        result: Some(serde_json::json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": {
-                "tools": {}
-            },
-            "serverInfo": {
-                "name": state.server_name,
-                "version": state.server_version
-            }
-        })),
-        error: None,
-    }
-}
-
-/// Handle MCP tools/list method in STDIO mode.
-///
-/// Serializes tools with proper field names (inputSchema in camelCase) to match
-/// MCP protocol specification. Same functionality as HTTP mode but takes a
-/// reference to Arc<ToolRegistry> instead of web::Data wrapper.
-///
-/// # Arguments
-/// * `registry` - Tool registry containing all registered tools
-/// * `id` - Request ID from the client
-fn handle_tools_list_stdio(registry: &Arc<ToolRegistry>, id: Option<serde_json::Value>) -> MCPResponse {
-    // Serialize tools with proper MCP protocol field names
-    // inputSchema must be in camelCase per MCP specification
-    let tools_json: Vec<serde_json::Value> = registry.tools.iter()
-        .map(|tool| serde_json::json!({
-            "name": tool.name,
-            "description": tool.description,
-            "inputSchema": tool.input_schema
-        }))
-        .collect();
-    
-    MCPResponse {
-        jsonrpc: "2.0".to_string(),
-        id,
-        result: Some(serde_json::json!({
-            "tools": tools_json
-        })),
-        error: None,
-    }
-}
-
-/// Handle MCP tools/call method in STDIO mode.
-///
-/// Executes a tool synchronously (STDIO mode processes one request at a time).
-/// Same functionality as HTTP mode but takes a reference to Arc<ToolRegistry>
-/// instead of web::Data wrapper and is synchronous.
-///
-/// # Arguments
-/// * `registry` - Tool registry for looking up tool handlers
-/// * `id` - Request ID from the client
-/// * `params` - Method parameters containing tool name and arguments
-fn handle_tools_call_stdio(
-    registry: &Arc<ToolRegistry>,
-    id: Option<serde_json::Value>,
-    params: Option<serde_json::Value>,
-) -> MCPResponse {
-    // Extract tool call parameters from the request
-    let tool_params: serde_json::Value = match params {
-        Some(p) => p,
-        None => {
-            // Missing params - return invalid params error
-            return MCPResponse {
-                jsonrpc: "2.0".to_string(),
-                id,
-                result: None,
-                error: Some(MCPError {
-                    code: -32602, // Invalid params
-                    message: "Invalid params".to_string(),
-                    data: None,
-                }),
-            };
-        }
-    };
-    
-    // Extract tool name from parameters
-    let tool_name = tool_params.get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    
-    // Extract tool arguments, defaulting to empty object if not provided
-    let arguments = tool_params.get("arguments")
-        .cloned()
-        .unwrap_or(serde_json::json!({}));
-    
-    // Look up tool handler in registry
-    if let Some(handler) = registry.handlers.get(tool_name) {
-        // Execute tool handler with provided arguments
-        match handler(arguments) {
-            Ok(result) => {
-                // Tool executed successfully - format as MCP content response
-                MCPResponse {
-                    jsonrpc: "2.0".to_string(),
-                    id,
-                    result: Some(serde_json::json!({
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": serde_json::to_string(&result).unwrap_or_default()
-                            }
-                        ],
-                        "isError": false
-                    })),
-                    error: None,
-                }
-            }
-            Err(e) => {
-                // Tool execution failed - format as MCP error response
-                MCPResponse {
-                    jsonrpc: "2.0".to_string(),
-                    id,
-                    result: Some(serde_json::json!({
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": format!("Error: {}", e)
-                            }
-                        ],
-                        "isError": true
-                    })),
-                    error: None,
-                }
-            }
-        }
-    } else {
-        // Tool not found in registry
-        MCPResponse {
-            jsonrpc: "2.0".to_string(),
-            id,
-            result: None,
-            error: Some(MCPError {
-                code: -32601, // Method not found
-                message: format!("Unknown tool: {}", tool_name),
-                data: None,
-            }),
-        }
-    }
-}

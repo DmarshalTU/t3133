@@ -161,6 +161,21 @@ struct ServiceState {
 }
 
 // ──────────────────────────────────────────────
+// Helpers
+// ──────────────────────────────────────────────
+
+/// Classify a service's status based on seconds since last ping.
+fn ping_status(secs_ago: f64) -> &'static str {
+    if secs_ago < 5.0 {
+        "active"
+    } else if secs_ago < 30.0 {
+        "quiet"
+    } else {
+        "silent"
+    }
+}
+
+// ──────────────────────────────────────────────
 // Engine
 // ──────────────────────────────────────────────
 
@@ -358,17 +373,10 @@ impl TachymeterEngine {
             .iter()
             .map(|(name, state)| {
                 let ago = now.duration_since(state.last_ping).as_secs_f64();
-                let st = if ago < 5.0 {
-                    "active"
-                } else if ago < 30.0 {
-                    "quiet"
-                } else {
-                    "silent"
-                };
                 format!(
                     r#"{{"s":"{}","st":"{}","ago":{:.1},"chr":{},"msr":{}}}"#,
                     name,
-                    st,
+                    ping_status(ago),
                     ago,
                     self.chronographs.contains_key(name),
                     self.active_windows.contains_key(name),
@@ -411,13 +419,7 @@ impl TachymeterEngine {
             .iter()
             .map(|(name, state)| {
                 let ago = now.duration_since(state.last_ping).as_secs_f64();
-                let status = if ago < 5.0 {
-                    "active"
-                } else if ago < 30.0 {
-                    "quiet"
-                } else {
-                    "silent"
-                };
+                let status = ping_status(ago);
 
                 let has_chronograph = self.chronographs.contains_key(name);
                 let is_measuring = self.active_windows.contains_key(name);
